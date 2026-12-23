@@ -37,10 +37,21 @@
     return toB64url(JSON.stringify({ endpoint, keys, device: deviceName() }));
   }
 
+  let panelTouched = false;
+
+  function setPanel(open) {
+    $('panel').hidden = !open;
+    $('pill').setAttribute('aria-expanded', String(open));
+  }
+
+  // kind: 'ok' (receiving), 'warn' (cannot receive), '' (not set up yet)
   function setState(kind, title, text) {
     $('dot').className = 'dot' + (kind ? ' ' + kind : '');
+    $('pill-text').textContent = kind === 'ok' ? 'Aktiv' : kind === 'warn' ? 'Blockiert' : 'Nicht aktiv';
     $('state-title').textContent = title;
     $('state-text').textContent = text;
+    // Until the person opens or closes it themselves, show the panel only when there is something to do.
+    if (!panelTouched) setPanel(kind !== 'ok');
   }
 
   function note(text) { $('note').textContent = text || ''; }
@@ -49,6 +60,8 @@
     $('code').value = deviceCode(sub);
     $('code-box').hidden = false;
     $('show-code').hidden = true;
+    panelTouched = true; // keep the code in view after activating
+    setPanel(true);
   }
 
   async function refreshState() {
@@ -137,56 +150,153 @@
     }
   }
 
-  function formatTime(ts) {
-    const d = new Date(ts);
-    const time = d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-    return d.toDateString() === new Date().toDateString()
-      ? time
-      : d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' }) + ' ' + time;
+  let filter = '';
+  const missingIcons = new Set();
+
+  function relativeTime(ts) {
+    const s = Math.max(0, (Date.now() - ts) / 1000);
+    if (s < 45) return 'gerade eben';
+    const min = Math.round(s / 60);
+    if (min < 60) return `vor ${min} Min.`;
+    const h = Math.round(min / 60);
+    if (h < 24) return `vor ${h} Std.`;
+    const d = Math.round(h / 24);
+    if (d === 1) return 'gestern';
+    if (d < 7) return `vor ${d} Tagen`;
+    const date = new Date(ts);
+    const opts = { day: '2-digit', month: '2-digit' };
+    if (date.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
+    return date.toLocaleDateString('de-DE', opts);
+  }
+
+  function exactTime(ts) {
+    return new Date(ts).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' });
+  }
+
+  function dayLabel(ts) {
+    const day = new Date(ts); day.setHours(0, 0, 0, 0);
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const diff = Math.round((today - day) / 86400000);
+    if (diff === 0) return 'Heute';
+    if (diff === 1) return 'Gestern';
+    const opts = { weekday: 'long', day: 'numeric', month: 'long' };
+    if (day.getFullYear() !== today.getFullYear()) opts.year = 'numeric';
+    return day.toLocaleDateString('de-DE', opts);
+  }
+
+  const slug = (name) => name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+  // Each service gets its own picture: icons/sources/<name>.png if that file exists,
+  // otherwise its initials on a colour that is always the same for that name.
+  function avatar(source) {
+    const el = document.createElement('div');
+    el.className = 'avatar';
+    el.setAttribute('aria-hidden', 'true');
+    const name = source || 'Signal';
+    const key = slug(name) || 'signal';
+    let hash = 0;
+    for (const ch of key) hash = (hash * 31 + ch.charCodeAt(0)) % 360;
+    el.style.background = source ? `hsl(${hash} 52% 44%)` : 'var(--accent)';
+    const words = name.trim().split(/\s+/);
+    const initials = (words.length > 1 ? words[0][0] + words[1][0] : name.trim().slice(0, 1)).toUpperCase();
+    el.textContent = initials;
+    if (source && !missingIcons.has(key)) {
+      const img = new Image();
+      img.alt = '';
+      img.onload = () => { el.textContent = ''; el.style.background = 'transparent'; el.append(img); };
+      img.onerror = () => missingIcons.add(key);
+      img.src = `icons/sources/${key}.png`;
+    }
+    return el;
+  }
+
+  function renderChips(messages) {
+    const sources = [...new Set(messages.map((m) => m.source || '').filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
+    const chips = $('chips');
+    chips.textContent = '';
+    if (sources.length < 2) { chips.hidden = true; filter = ''; return; }
+    if (filter && !sources.includes(filter)) filter = '';
+    chips.hidden = false;
+    for (const name of ['', ...sources]) {
+      const b = document.createElement('button');
+      b.className = 'chip';
+      b.textContent = name || 'Alle';
+      b.setAttribute('aria-pressed', String(filter === name));
+      b.addEventListener('click', () => { filter = name; loadMessages(); });
+      chips.append(b);
+    }
+  }
+
+  function renderRow(m) {
+    const li = document.createElement('li');
+    li.className = 'msg';
+    const hasLink = m.url && /^https?:\/\//.test(m.url);
+    // A message with a link is one big tap target that opens it.
+    const row = document.createElement(hasLink ? 'a' : 'div');
+    row.className = 'row';
+    if (hasLink) { row.href = m.url; row.target = '_blank'; row.rel = 'noopener'; }
+
+    const text = document.createElement('div');
+    text.className = 'text';
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    const source = document.createElement('span');
+    source.className = 'source';
+    source.textContent = m.source || 'Signal';
+    const time = document.createElement('time');
+    time.dateTime = new Date(m.ts).toISOString();
+    time.dataset.ts = m.ts;
+    time.title = exactTime(m.ts);
+    time.textContent = relativeTime(m.ts);
+    meta.append(source, time);
+    const title = document.createElement('div');
+    title.className = 'title';
+    title.textContent = m.title;
+    text.append(meta, title);
+    if (m.body) {
+      const body = document.createElement('div');
+      body.className = 'body';
+      body.textContent = m.body;
+      text.append(body);
+    }
+    if (hasLink) {
+      const hint = document.createElement('div');
+      hint.className = 'link';
+      try { hint.textContent = new URL(m.url).hostname.replace(/^www\./, '') + ' ↗'; } catch { hint.textContent = 'Öffnen ↗'; }
+      text.append(hint);
+    }
+    row.append(avatar(m.source || ''), text);
+    li.append(row);
+    return li;
   }
 
   async function loadMessages() {
-    const messages = await readMessages();
-    const list = $('messages');
-    list.textContent = '';
-    $('empty').hidden = messages.length > 0;
+    const all = await readMessages();
+    renderChips(all);
+    const messages = filter ? all.filter((m) => (m.source || '') === filter) : all;
+    const history = $('history');
+    history.textContent = '';
+    $('empty').hidden = all.length > 0;
+    let label = null;
+    let list = null;
     for (const m of messages) {
-      const li = document.createElement('li');
-      li.className = 'msg';
-      const hasLink = m.url && /^https?:\/\//.test(m.url);
-      // A message with a link is one big tap target that opens it.
-      const row = document.createElement(hasLink ? 'a' : 'div');
-      row.className = 'row';
-      if (hasLink) {
-        row.href = m.url;
-        row.target = '_blank';
-        row.rel = 'noopener';
+      const day = dayLabel(m.ts);
+      if (day !== label) {
+        label = day;
+        const h = document.createElement('h2');
+        h.textContent = day;
+        const card = document.createElement('div');
+        card.className = 'card list';
+        list = document.createElement('ul');
+        card.append(list);
+        history.append(h, card);
       }
-      const top = document.createElement('div');
-      top.className = 'top';
-      const title = document.createElement('span');
-      title.className = 'title';
-      title.textContent = m.title;
-      const time = document.createElement('time');
-      time.textContent = formatTime(m.ts);
-      top.append(title, time);
-      row.append(top);
-      if (m.body) {
-        const body = document.createElement('div');
-        body.className = 'body';
-        body.textContent = m.body;
-        row.append(body);
-      }
-      if (hasLink) {
-        const hint = document.createElement('div');
-        hint.className = 'link';
-        try { hint.textContent = new URL(m.url).hostname.replace(/^www\./, '') + ' ↗'; } catch { hint.textContent = 'Öffnen ↗'; }
-        row.append(hint);
-      }
-      li.append(row);
-      list.append(li);
+      list.append(renderRow(m));
     }
-    $('count').textContent = messages.length ? String(messages.length) : '';
+  }
+
+  function refreshTimes() {
+    document.querySelectorAll('time[data-ts]').forEach((t) => { t.textContent = relativeTime(Number(t.dataset.ts)); });
   }
 
   async function start() {
@@ -205,6 +315,8 @@
     loadMessages();
   }
 
+  $('pill').addEventListener('click', () => { panelTouched = true; setPanel($('panel').hidden); });
+  setInterval(refreshTimes, 30000);
   $('enable').addEventListener('click', enable);
   $('disable').addEventListener('click', disable);
   $('show-code').addEventListener('click', async () => {
@@ -222,6 +334,7 @@
     }
   });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) loadMessages(); });
+  window.addEventListener('focus', loadMessages);
 
   start();
 })();

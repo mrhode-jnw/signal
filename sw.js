@@ -1,7 +1,7 @@
 // Service worker: shows incoming pushes, stores them on this device and keeps
 // the app available offline. All paths are relative so the app works in a subfolder.
 
-const CACHE = 'signal-shell-v2';
+const CACHE = 'signal-shell-v3';
 const SHELL = ['./', 'index.html', 'app.js', 'config.js', 'manifest.webmanifest', 'icons/icon-192.png'];
 const MAX_MESSAGES = 500;
 
@@ -70,6 +70,7 @@ self.addEventListener('push', (event) => {
   }
   const message = {
     id: data.id || String(Date.now()),
+    source: data.source || '',
     title: data.title || 'Neue Mitteilung',
     body: data.body || '',
     url: data.url || '',
@@ -86,7 +87,11 @@ self.addEventListener('push', (event) => {
 
   event.waitUntil(
     Promise.all([
-      self.registration.showNotification(message.title, options),
+      // The service name leads the notification so it is clear who is writing.
+      self.registration.showNotification(
+        message.source ? `${message.source} · ${message.title}` : message.title,
+        options
+      ),
       saveMessage(message)
         .catch(() => {})
         .then(() => self.clients.matchAll({ type: 'window', includeUncontrolled: true }))
