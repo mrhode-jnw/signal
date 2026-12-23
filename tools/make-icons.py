@@ -5,8 +5,8 @@ import cairocffi as cairo
 import math
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "icons")
-BG = (0.043, 0.043, 0.047)   # black
-FG = (0.898, 0.196, 0.176)   # red
+BG = (0.898, 0.196, 0.176)   # red
+FG = (0.043, 0.043, 0.047)   # black
 
 
 def draw(size, path, inset=0.0, transparent=False, radius=0.0):
