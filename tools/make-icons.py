@@ -1,19 +1,19 @@
-"""Draws the app icons (a dot with two signal arcs). Run: python3 scripts/make-icons.py"""
-import os
-import sys
-import cairocffi as cairo
+"""Draws the app icons: a lowercase m with a dot. Run: python3 tools/make-icons.py"""
 import math
+import os
+import cairocffi as cairo
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "icons")
-BG = (0.898, 0.196, 0.176)   # red
-FG = (0.043, 0.043, 0.047)   # black
+RED = (0.769, 0.071, 0.188)     # crimson, no orange in it
+WHITE = (0.98, 0.97, 0.95)
+BLACK = (0.06, 0.06, 0.07)
 
 
-def draw(size, path, inset=0.0, transparent=False, radius=0.0):
+def draw(size, path, radius=0.0, inset=0.0, transparent=False):
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
     ctx = cairo.Context(surface)
     if not transparent:
-        ctx.set_source_rgb(*BG)
+        ctx.set_source_rgb(*RED)
         if radius:
             r = size * radius
             ctx.new_sub_path()
@@ -25,17 +25,18 @@ def draw(size, path, inset=0.0, transparent=False, radius=0.0):
             ctx.fill()
         else:
             ctx.paint()
-    ctx.set_source_rgb(*FG)
-    scale = size * (1 - 2 * inset)
-    cx = size / 2 - scale * 0.13
-    cy = size / 2 + scale * 0.13
-    ctx.arc(cx, cy, scale * 0.085, 0, 2 * math.pi)
+    s = size * (1 - 2 * inset)
+    ctx.select_font_face("sans-serif", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+    ctx.set_font_size(s * 0.62)
+    x_bearing, y_bearing, w, h = ctx.text_extents("m")[:4]
+    tx = size / 2 - w / 2 - x_bearing - s * 0.05
+    ty = size / 2 - h / 2 - y_bearing
+    ctx.set_source_rgb(*WHITE)
+    ctx.move_to(tx, ty)
+    ctx.show_text("m")
+    ctx.set_source_rgb(*(WHITE if transparent else BLACK))
+    ctx.arc(tx + x_bearing + w + s * 0.075, ty - s * 0.045, s * 0.05, 0, 2 * math.pi)
     ctx.fill()
-    ctx.set_line_width(scale * 0.075)
-    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
-    for r in (0.24, 0.40):
-        ctx.arc(cx, cy, scale * r, -math.pi / 2, 0)
-        ctx.stroke()
     surface.write_to_png(path)
 
 
