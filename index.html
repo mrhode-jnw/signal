@@ -63,7 +63,10 @@
   .msg .title { font-weight: 600; overflow-wrap: anywhere; }
   .msg time { color: var(--muted); font-size: 13px; white-space: nowrap; }
   .msg .body { color: var(--muted); font-size: 15px; margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .msg a { color: var(--accent); font-size: 14px; }
+  .msg .row { display: block; color: inherit; text-decoration: none; }
+  .msg a.row:active { opacity: 0.6; }
+  .msg .link { color: var(--accent); font-size: 14px; margin-top: 4px; }
+  h2 span { font-weight: 400; margin-left: 6px; }
   .empty { color: var(--muted); font-size: 15px; }
   .note { font-size: 13px; color: var(--muted); margin-top: 10px; }
   .note:empty { display: none; }
@@ -98,7 +101,7 @@
       <div id="note" class="note"></div>
     </div>
 
-    <h2>Letzte Mitteilungen</h2>
+    <h2>Verlauf<span id="count"></span></h2>
     <div class="card">
       <ul id="messages"></ul>
       <div id="empty" class="empty" hidden>Noch keine Mitteilungen auf diesem Gerät.</div>

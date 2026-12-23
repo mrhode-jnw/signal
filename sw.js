@@ -1,9 +1,9 @@
 // Service worker: shows incoming pushes, stores them on this device and keeps
 // the app available offline. All paths are relative so the app works in a subfolder.
 
-const CACHE = 'signal-shell-v1';
+const CACHE = 'signal-shell-v2';
 const SHELL = ['./', 'index.html', 'app.js', 'config.js', 'manifest.webmanifest', 'icons/icon-192.png'];
-const MAX_MESSAGES = 50;
+const MAX_MESSAGES = 500;
 
 function openDb() {
   return new Promise((resolve, reject) => {

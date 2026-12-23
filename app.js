@@ -153,6 +153,15 @@
     for (const m of messages) {
       const li = document.createElement('li');
       li.className = 'msg';
+      const hasLink = m.url && /^https?:\/\//.test(m.url);
+      // A message with a link is one big tap target that opens it.
+      const row = document.createElement(hasLink ? 'a' : 'div');
+      row.className = 'row';
+      if (hasLink) {
+        row.href = m.url;
+        row.target = '_blank';
+        row.rel = 'noopener';
+      }
       const top = document.createElement('div');
       top.className = 'top';
       const title = document.createElement('span');
@@ -161,23 +170,23 @@
       const time = document.createElement('time');
       time.textContent = formatTime(m.ts);
       top.append(title, time);
-      li.append(top);
+      row.append(top);
       if (m.body) {
         const body = document.createElement('div');
         body.className = 'body';
         body.textContent = m.body;
-        li.append(body);
+        row.append(body);
       }
-      if (m.url && /^https?:\/\//.test(m.url)) {
-        const a = document.createElement('a');
-        a.href = m.url;
-        a.target = '_blank';
-        a.rel = 'noopener';
-        a.textContent = 'Öffnen';
-        li.append(a);
+      if (hasLink) {
+        const hint = document.createElement('div');
+        hint.className = 'link';
+        try { hint.textContent = new URL(m.url).hostname.replace(/^www\./, '') + ' ↗'; } catch { hint.textContent = 'Öffnen ↗'; }
+        row.append(hint);
       }
+      li.append(row);
       list.append(li);
     }
+    $('count').textContent = messages.length ? String(messages.length) : '';
   }
 
   async function start() {
