@@ -1,34 +1,46 @@
 // Service worker: shows incoming pushes, stores them on this device and keeps
 // the app available offline. All paths are relative so the app works in a subfolder.
 
-const CACHE = 'signal-shell-v8';
+const CACHE = 'signal-shell-v9';
 const SHELL = ['./', 'index.html', 'app.js', 'config.js', 'manifest.webmanifest', 'icons/icon-192.png'];
 const MAX_MESSAGES = 500;
 
 function openDb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open('signal', 1);
-    req.onupgradeneeded = () => req.result.createObjectStore('messages', { keyPath: 'id' });
+    const req = indexedDB.open('signal', 2);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('messages')) db.createObjectStore('messages', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv', { keyPath: 'key' });
+    };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
 }
 
+// Stores the message and returns how many are unread, or -1 when the
+// person switched the number on the app icon off.
 async function saveMessage(message) {
   const db = await openDb();
+  let unread = 0;
+  let badge = true;
   await new Promise((resolve, reject) => {
-    const tx = db.transaction('messages', 'readwrite');
+    const tx = db.transaction(['messages', 'kv'], 'readwrite');
     const store = tx.objectStore('messages');
     store.put(message);
     const all = store.getAll();
     all.onsuccess = () => {
-      const old = all.result.sort((a, b) => b.ts - a.ts).slice(MAX_MESSAGES);
-      old.forEach((m) => store.delete(m.id));
+      const sorted = all.result.sort((a, b) => b.ts - a.ts);
+      sorted.slice(MAX_MESSAGES).forEach((m) => store.delete(m.id));
+      unread = sorted.slice(0, MAX_MESSAGES).filter((m) => !m.read).length;
     };
+    const opts = tx.objectStore('kv').get('settings');
+    opts.onsuccess = () => { if (opts.result && opts.result.value && opts.result.value.badge === false) badge = false; };
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error);
   });
   db.close();
+  return badge ? unread : -1;
 }
 
 self.addEventListener('install', (event) => {
@@ -76,6 +88,7 @@ self.addEventListener('push', (event) => {
     url: data.url || '',
     tag: data.tag || '',
     ts: data.ts || Date.now(),
+    read: false,
   };
   const options = {
     body: message.body,
@@ -93,6 +106,9 @@ self.addEventListener('push', (event) => {
         options
       ),
       saveMessage(message)
+        .then((unread) => {
+          if (unread > 0 && self.navigator.setAppBadge) return self.navigator.setAppBadge(unread);
+        })
         .catch(() => {})
         .then(() => self.clients.matchAll({ type: 'window', includeUncontrolled: true }))
         .then((list) => list.forEach((c) => c.postMessage({ type: 'push' }))),

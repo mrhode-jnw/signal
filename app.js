@@ -1,6 +1,10 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   let registration = null;
+  let settings = { timeMode: 'minutes', badge: true, highlight: true };
+  let filter = '';
+  let panelTouched = false;
+  const missingIcons = new Set();
 
   const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -8,6 +12,62 @@
     navigator.standalone === true;
   const pushSupported = 'serviceWorker' in navigator && 'PushManager' in window &&
     'Notification' in window;
+
+  // ---------- storage (IndexedDB, shared with the service worker) ----------
+
+  function openDb() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open('signal', 2);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('messages')) db.createObjectStore('messages', { keyPath: 'id' });
+        if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv', { keyPath: 'key' });
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function withStore(name, mode, work) {
+    const db = await openDb();
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(name, mode);
+        let result;
+        const out = work(tx.objectStore(name));
+        if (out && 'onsuccess' in out) out.onsuccess = () => { result = out.result; };
+        tx.oncomplete = () => resolve(result);
+        tx.onerror = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  async function readMessages() {
+    try {
+      const all = (await withStore('messages', 'readonly', (s) => s.getAll())) || [];
+      return all.sort((a, b) => b.ts - a.ts);
+    } catch {
+      return [];
+    }
+  }
+
+  const kvGet = async (key) => {
+    try { return ((await withStore('kv', 'readonly', (s) => s.get(key))) || {}).value; } catch { return undefined; }
+  };
+  const kvSet = (key, value) => withStore('kv', 'readwrite', (s) => { s.put({ key, value }); }).catch(() => {});
+
+  // Marks the given messages as read, or all of them when no ids are given.
+  async function markRead(ids) {
+    const all = await readMessages();
+    const wanted = ids ? new Set(ids) : null;
+    const changed = all.filter((m) => !m.read && (!wanted || wanted.has(m.id)));
+    if (!changed.length) return;
+    await withStore('messages', 'readwrite', (s) => { changed.forEach((m) => s.put({ ...m, read: true })); }).catch(() => {});
+  }
+
+  // ---------- small helpers ----------
 
   function b64urlToBytes(s) {
     const pad = '='.repeat((4 - (s.length % 4)) % 4);
@@ -31,66 +91,298 @@
     return os + ' · ' + browser;
   }
 
-  // The code Claude needs to send to this device: the push subscription plus a label.
+  // The code the sender needs for this device: the push subscription plus a label.
   function deviceCode(sub) {
     const { endpoint, keys } = sub.toJSON();
     return toB64url(JSON.stringify({ endpoint, keys, device: deviceName() }));
   }
 
-  let panelTouched = false;
+  const el = (tag, className, text) => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  };
+
+  // ---------- time ----------
+
+  const clock = (ts) => new Date(ts).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+
+  function dayDiff(ts) {
+    const day = new Date(ts); day.setHours(0, 0, 0, 0);
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    return Math.round((today - day) / 86400000);
+  }
+
+  function shortDate(ts) {
+    const date = new Date(ts);
+    const opts = { day: '2-digit', month: '2-digit' };
+    if (date.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
+    return date.toLocaleDateString('de-DE', opts);
+  }
+
+  // Minutes up to two hours, then hours, from yesterday on the clock time.
+  function timeLabel(ts) {
+    const days = dayDiff(ts);
+    if (days === 1) return 'gestern, ' + clock(ts);
+    if (days > 1) return shortDate(ts) + ', ' + clock(ts);
+    if (settings.timeMode === 'clock') return clock(ts);
+    const min = Math.floor(Math.max(0, Date.now() - ts) / 60000);
+    if (min < 1) return 'gerade eben';
+    if (min < 120) return `vor ${min} Min.`;
+    return `vor ${Math.floor(min / 60)} Std.`;
+  }
+
+  function dayLabel(ts) {
+    const days = dayDiff(ts);
+    if (days === 0) return 'Heute';
+    if (days === 1) return 'Gestern';
+    const day = new Date(ts);
+    const opts = { weekday: 'long', day: 'numeric', month: 'long' };
+    if (day.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
+    return day.toLocaleDateString('de-DE', opts);
+  }
+
+  const exactTime = (ts) => new Date(ts).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' });
+
+  // ---------- rendering ----------
+
+  const slug = (name) => name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+  // Each service gets its own picture: icons/sources/<name>.png if that file exists,
+  // otherwise its initials on a colour that is always the same for that name.
+  function avatar(source) {
+    const node = el('div', 'avatar');
+    node.setAttribute('aria-hidden', 'true');
+    const name = source || 'Signal';
+    const key = slug(name) || 'signal';
+    let hash = 0;
+    for (const ch of key) hash = (hash * 31 + ch.charCodeAt(0)) % 360;
+    node.style.background = source ? `hsl(${hash} 52% 42%)` : 'var(--accent)';
+    const words = name.trim().split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w));
+    node.textContent = (words.length > 1 ? words[0][0] + words[1][0] : name.trim().slice(0, 1)).toUpperCase();
+    if (source && !missingIcons.has(key)) {
+      const img = new Image();
+      img.alt = '';
+      img.onload = () => { node.textContent = ''; node.style.background = 'transparent'; node.append(img); };
+      img.onerror = () => missingIcons.add(key);
+      img.src = `icons/sources/${key}.png`;
+    }
+    return node;
+  }
+
+  const linkOf = (m) => (m.url && /^https?:\/\//.test(m.url) ? m.url : '');
+  const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
+
+  function timeNode(ts) {
+    const time = el('time', '', timeLabel(ts));
+    time.dateTime = new Date(ts).toISOString();
+    time.dataset.ts = ts;
+    time.title = exactTime(ts);
+    return time;
+  }
+
+  function textBlock(m, unread) {
+    const text = el('div', 'text');
+    const meta = el('div', 'meta');
+    meta.append(el('span', 'source', m.source || 'Signal'), timeNode(m.ts));
+    const title = el('div', 'title');
+    if (unread) {
+      const mark = el('span', 'mark');
+      mark.setAttribute('role', 'img');
+      mark.setAttribute('aria-label', 'Ungelesen');
+      title.append(mark);
+    }
+    title.append(document.createTextNode(m.title));
+    text.append(meta, title);
+    if (m.body) text.append(el('div', 'body', m.body));
+    return text;
+  }
+
+  // A new message: one prominent card with its own actions.
+  function freshCard(m) {
+    const card = el('article', 'fresh');
+    const text = textBlock(m, true);
+    const acts = el('div', 'acts');
+    const url = linkOf(m);
+    if (url) {
+      const open = el('a', 'open', 'Öffnen');
+      open.href = url;
+      open.target = '_blank';
+      open.rel = 'noopener';
+      open.addEventListener('click', () => { markRead([m.id]).then(render); });
+      acts.append(open, el('span', 'host', hostOf(url)));
+    }
+    const done = el('button', 'done', 'Gelesen');
+    done.addEventListener('click', () => { markRead([m.id]).then(render); });
+    acts.append(done);
+    text.append(acts);
+    card.append(avatar(m.source || ''), text);
+    return card;
+  }
+
+  // A message in the day list: with a link the whole row opens it.
+  function listRow(m) {
+    const li = el('li', 'msg');
+    const url = linkOf(m);
+    const row = el(url ? 'a' : 'div', 'row');
+    if (url) {
+      row.href = url;
+      row.target = '_blank';
+      row.rel = 'noopener';
+      if (!m.read) row.addEventListener('click', () => { markRead([m.id]).then(render); });
+    }
+    const text = textBlock(m, !m.read);
+    if (url) text.append(el('div', 'link', hostOf(url) + ' ↗'));
+    row.append(avatar(m.source || ''), text);
+    li.append(row);
+    return li;
+  }
+
+  function renderChips(all) {
+    const sources = [...new Set(all.map((m) => m.source || '').filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
+    const chips = $('chips');
+    chips.textContent = '';
+    if (sources.length < 2) { chips.hidden = true; filter = ''; return; }
+    if (filter && !sources.includes(filter)) filter = '';
+    chips.hidden = false;
+    for (const name of ['', ...sources]) {
+      const chip = el('button', 'chip', name || 'Alle');
+      chip.setAttribute('aria-pressed', String(filter === name));
+      chip.addEventListener('click', () => { filter = name; render(); });
+      chips.append(chip);
+    }
+  }
+
+  function setBadge(count) {
+    try {
+      if (!('setAppBadge' in navigator)) return;
+      if (settings.badge && count > 0) navigator.setAppBadge(count);
+      else navigator.clearAppBadge();
+    } catch {}
+  }
+
+  async function render() {
+    const all = await readMessages();
+    const unreadAll = all.filter((m) => !m.read);
+
+    $('new-count').hidden = unreadAll.length === 0;
+    $('new-count').textContent = unreadAll.length + ' neu';
+    $('mark-all').hidden = unreadAll.length === 0;
+    $('total').textContent = all.length === 1 ? '1 Mitteilung auf diesem Gerät' : all.length + ' Mitteilungen auf diesem Gerät';
+    $('clear').disabled = all.length === 0;
+    setBadge(unreadAll.length);
+
+    renderChips(all);
+    const shown = filter ? all.filter((m) => (m.source || '') === filter) : all;
+    const history = $('history');
+    history.textContent = '';
+    $('empty').hidden = all.length > 0;
+
+    let rest = shown;
+    if (settings.highlight) {
+      const fresh = shown.filter((m) => !m.read);
+      if (fresh.length) {
+        history.append(el('h2', 'new', 'Neu'));
+        fresh.forEach((m) => history.append(freshCard(m)));
+      }
+      rest = shown.filter((m) => m.read);
+    }
+    let label = null;
+    let list = null;
+    for (const m of rest) {
+      const day = dayLabel(m.ts);
+      if (day !== label) {
+        label = day;
+        const card = el('div', 'card list');
+        list = el('ul');
+        card.append(list);
+        history.append(el('h2', '', day), card);
+      }
+      list.append(listRow(m));
+    }
+  }
+
+  function refreshTimes() {
+    document.querySelectorAll('time[data-ts]').forEach((t) => { t.textContent = timeLabel(Number(t.dataset.ts)); });
+  }
+
+  // ---------- settings panel ----------
 
   function setPanel(open) {
     $('panel').hidden = !open;
-    $('pill').setAttribute('aria-expanded', String(open));
-  }
-
-  // kind: 'ok' (receiving), 'warn' (cannot receive), '' (not set up yet)
-  function setState(kind, title, text) {
-    $('dot').className = 'dot' + (kind ? ' ' + kind : '');
-    $('pill-text').textContent = kind === 'ok' ? 'Aktiv' : kind === 'warn' ? 'Blockiert' : 'Nicht aktiv';
-    $('state-title').textContent = title;
-    $('state-text').textContent = text;
-    // Until the person opens or closes it themselves, show the panel only when there is something to do.
-    if (!panelTouched) setPanel(kind !== 'ok');
+    $('gear').setAttribute('aria-expanded', String(open));
+    $('gear').setAttribute('aria-label', open ? 'Einstellungen schließen' : 'Einstellungen');
   }
 
   function note(text) { $('note').textContent = text || ''; }
 
-  function showCode(sub) {
-    $('code').value = deviceCode(sub);
-    $('code-box').hidden = false;
-    $('show-code').hidden = true;
-    panelTouched = true; // keep the code in view after activating
-    setPanel(true);
+  // kind: 'ok' (receiving), 'warn' (cannot receive), '' (not set up yet)
+  function setState(kind, title, text) {
+    $('dot').className = 'dot' + (kind ? ' ' + kind : '');
+    $('state-title').textContent = title;
+    $('state-text').textContent = text;
+    $('gear-flag').hidden = kind === 'ok';
+    // Until the person opens or closes it themselves, show the panel only when there is something to do.
+    if (!panelTouched) setPanel(kind !== 'ok');
+  }
+
+  function syncOptions() {
+    document.querySelectorAll('[data-time]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.time === settings.timeMode)));
+    $('opt-badge').setAttribute('aria-checked', String(settings.badge));
+    $('opt-highlight').setAttribute('aria-checked', String(settings.highlight));
+    if (!('setAppBadge' in navigator)) {
+      $('opt-badge').disabled = true;
+      $('badge-sub').textContent = 'Auf diesem Gerät nicht verfügbar';
+    }
+  }
+
+  async function changeSettings(patch) {
+    settings = { ...settings, ...patch };
+    await kvSet('settings', settings);
+    syncOptions();
+    render();
   }
 
   async function refreshState() {
-    $('enable').hidden = $('show-code').hidden = $('disable').hidden = true;
+    $('enable').hidden = $('copy').hidden = $('disable').hidden = true;
     if (!pushSupported) {
-      $('code-box').hidden = true;
       if (isIOS && !isStandalone) {
         setState('warn', 'Erst zum Home-Bildschirm hinzufügen',
-          'Auf iPhone und iPad gehen Mitteilungen nur in der installierten App: in Safari teilen, „Zum Home-Bildschirm“ wählen, dann die App von dort öffnen.');
+          'In Safari teilen, „Zum Home-Bildschirm“ wählen und die App von dort öffnen.');
       } else {
-        setState('warn', 'Dieser Browser kann keine Push-Mitteilungen', '');
+        setState('warn', 'Keine Push-Mitteilungen möglich', 'Dieser Browser unterstützt sie nicht.');
       }
       return;
     }
     if (Notification.permission === 'denied') {
-      $('code-box').hidden = true;
-      setState('warn', 'Mitteilungen sind blockiert',
-        'Erlaube sie für diese App in den Einstellungen des Geräts oder Browsers und lade neu.');
+      setState('warn', 'Mitteilungen sind blockiert', 'In den Einstellungen des Geräts für diese App erlauben, dann neu laden.');
       return;
     }
     const sub = registration ? await registration.pushManager.getSubscription() : null;
     if (sub && Notification.permission === 'granted') {
-      setState('ok', 'Aktiv auf diesem Gerät', deviceName());
-      $('disable').hidden = false;
-      $('show-code').hidden = !$('code-box').hidden;
+      setState('ok', 'Mitteilungen aktiv', deviceName());
+      $('copy').hidden = $('disable').hidden = false;
     } else {
-      $('code-box').hidden = true;
       setState('', 'Noch nicht aktiv', 'Dieses Gerät bekommt noch keine Mitteilungen.');
       $('enable').hidden = false;
+    }
+  }
+
+  async function copyCode() {
+    const sub = registration ? await registration.pushManager.getSubscription() : null;
+    if (!sub) return;
+    const code = deviceCode(sub);
+    try {
+      await navigator.clipboard.writeText(code);
+      $('code').hidden = true;
+      note('Code kopiert. Er gehört ins Secret SUBSCRIPTIONS.');
+    } catch {
+      $('code').value = code;
+      $('code').hidden = false;
+      $('code').focus();
+      $('code').select();
+      note('Bitte den markierten Code von Hand kopieren.');
     }
   }
 
@@ -102,11 +394,13 @@
       if (permission !== 'granted') return;
       const publicKey = window.SIGNAL_CONFIG?.publicKey;
       if (!publicKey) throw new Error('Schlüssel fehlt in config.js');
-      const sub = await registration.pushManager.subscribe({
+      await registration.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: b64urlToBytes(publicKey),
       });
-      showCode(sub);
+      panelTouched = true; // keep the panel open: the code still has to be stored
+      setPanel(true);
+      note('Aktiv. Jetzt den Geräte-Code kopieren und im Secret SUBSCRIPTIONS hinterlegen.');
     } catch (err) {
       note('Aktivieren fehlgeschlagen: ' + err.message);
     } finally {
@@ -123,218 +417,80 @@
     } catch (err) {
       note('Deaktivieren fehlgeschlagen: ' + err.message);
     }
+    $('code').hidden = true;
     refreshState();
   }
 
-  function openDb() {
-    return new Promise((resolve, reject) => {
-      const req = indexedDB.open('signal', 1);
-      req.onupgradeneeded = () => req.result.createObjectStore('messages', { keyPath: 'id' });
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-  }
-
-  async function readMessages() {
-    try {
-      const db = await openDb();
-      const all = await new Promise((resolve, reject) => {
-        const req = db.transaction('messages').objectStore('messages').getAll();
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-      db.close();
-      return all.sort((a, b) => b.ts - a.ts);
-    } catch {
-      return [];
-    }
-  }
-
-  let filter = '';
-  const missingIcons = new Set();
-
-  function relativeTime(ts) {
-    const s = Math.max(0, (Date.now() - ts) / 1000);
-    if (s < 45) return 'gerade eben';
-    const min = Math.round(s / 60);
-    if (min < 60) return `vor ${min} Min.`;
-    const h = Math.round(min / 60);
-    if (h < 24) return `vor ${h} Std.`;
-    const d = Math.round(h / 24);
-    if (d === 1) return 'gestern';
-    if (d < 7) return `vor ${d} Tagen`;
-    const date = new Date(ts);
-    const opts = { day: '2-digit', month: '2-digit' };
-    if (date.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
-    return date.toLocaleDateString('de-DE', opts);
-  }
-
-  function exactTime(ts) {
-    return new Date(ts).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' });
-  }
-
-  function dayLabel(ts) {
-    const day = new Date(ts); day.setHours(0, 0, 0, 0);
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    const diff = Math.round((today - day) / 86400000);
-    if (diff === 0) return 'Heute';
-    if (diff === 1) return 'Gestern';
-    const opts = { weekday: 'long', day: 'numeric', month: 'long' };
-    if (day.getFullYear() !== today.getFullYear()) opts.year = 'numeric';
-    return day.toLocaleDateString('de-DE', opts);
-  }
-
-  const slug = (name) => name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-
-  // Each service gets its own picture: icons/sources/<name>.png if that file exists,
-  // otherwise its initials on a colour that is always the same for that name.
-  function avatar(source) {
-    const el = document.createElement('div');
-    el.className = 'avatar';
-    el.setAttribute('aria-hidden', 'true');
-    const name = source || 'Signal';
-    const key = slug(name) || 'signal';
-    let hash = 0;
-    for (const ch of key) hash = (hash * 31 + ch.charCodeAt(0)) % 360;
-    el.style.background = source ? `hsl(${hash} 52% 44%)` : 'var(--accent)';
-    const words = name.trim().split(/\s+/);
-    const initials = (words.length > 1 ? words[0][0] + words[1][0] : name.trim().slice(0, 1)).toUpperCase();
-    el.textContent = initials;
-    if (source && !missingIcons.has(key)) {
-      const img = new Image();
-      img.alt = '';
-      img.onload = () => { el.textContent = ''; el.style.background = 'transparent'; el.append(img); };
-      img.onerror = () => missingIcons.add(key);
-      img.src = `icons/sources/${key}.png`;
-    }
-    return el;
-  }
-
-  function renderChips(messages) {
-    const sources = [...new Set(messages.map((m) => m.source || '').filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
-    const chips = $('chips');
-    chips.textContent = '';
-    if (sources.length < 2) { chips.hidden = true; filter = ''; return; }
-    if (filter && !sources.includes(filter)) filter = '';
-    chips.hidden = false;
-    for (const name of ['', ...sources]) {
-      const b = document.createElement('button');
-      b.className = 'chip';
-      b.textContent = name || 'Alle';
-      b.setAttribute('aria-pressed', String(filter === name));
-      b.addEventListener('click', () => { filter = name; loadMessages(); });
-      chips.append(b);
-    }
-  }
-
-  function renderRow(m) {
-    const li = document.createElement('li');
-    li.className = 'msg';
-    const hasLink = m.url && /^https?:\/\//.test(m.url);
-    // A message with a link is one big tap target that opens it.
-    const row = document.createElement(hasLink ? 'a' : 'div');
-    row.className = 'row';
-    if (hasLink) { row.href = m.url; row.target = '_blank'; row.rel = 'noopener'; }
-
-    const text = document.createElement('div');
-    text.className = 'text';
-    const meta = document.createElement('div');
-    meta.className = 'meta';
-    const source = document.createElement('span');
-    source.className = 'source';
-    source.textContent = m.source || 'Signal';
-    const time = document.createElement('time');
-    time.dateTime = new Date(m.ts).toISOString();
-    time.dataset.ts = m.ts;
-    time.title = exactTime(m.ts);
-    time.textContent = relativeTime(m.ts);
-    meta.append(source, time);
-    const title = document.createElement('div');
-    title.className = 'title';
-    title.textContent = m.title;
-    text.append(meta, title);
-    if (m.body) {
-      const body = document.createElement('div');
-      body.className = 'body';
-      body.textContent = m.body;
-      text.append(body);
-    }
-    if (hasLink) {
-      const hint = document.createElement('div');
-      hint.className = 'link';
-      try { hint.textContent = new URL(m.url).hostname.replace(/^www\./, '') + ' ↗'; } catch { hint.textContent = 'Öffnen ↗'; }
-      text.append(hint);
-    }
-    row.append(avatar(m.source || ''), text);
-    li.append(row);
-    return li;
-  }
-
-  async function loadMessages() {
-    const all = await readMessages();
-    renderChips(all);
-    const messages = filter ? all.filter((m) => (m.source || '') === filter) : all;
-    const history = $('history');
-    history.textContent = '';
-    $('empty').hidden = all.length > 0;
-    let label = null;
-    let list = null;
-    for (const m of messages) {
-      const day = dayLabel(m.ts);
-      if (day !== label) {
-        label = day;
-        const h = document.createElement('h2');
-        h.textContent = day;
-        const card = document.createElement('div');
-        card.className = 'card list';
-        list = document.createElement('ul');
-        card.append(list);
-        history.append(h, card);
-      }
-      list.append(renderRow(m));
-    }
-  }
-
-  function refreshTimes() {
-    document.querySelectorAll('time[data-ts]').forEach((t) => { t.textContent = relativeTime(Number(t.dataset.ts)); });
-  }
+  // ---------- start ----------
 
   async function start() {
+    settings = { ...settings, ...((await kvGet('settings')) || {}) };
+    syncOptions();
+    // Everything received before read marks existed counts as read.
+    if (!(await kvGet('readInit'))) {
+      await markRead();
+      await kvSet('readInit', true);
+    }
+    render();
+
     if ('serviceWorker' in navigator) {
       try {
+        const hadController = Boolean(navigator.serviceWorker.controller);
         registration = await navigator.serviceWorker.register('sw.js');
         await navigator.serviceWorker.ready;
         navigator.serviceWorker.addEventListener('message', (e) => {
-          if (e.data?.type === 'push') loadMessages();
+          if (e.data?.type === 'push') render();
+        });
+        // A newer version took over while the app was open: load it.
+        let reloaded = false;
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          if (!hadController || reloaded) return;
+          reloaded = true;
+          location.reload();
         });
       } catch (err) {
         note('Service Worker konnte nicht starten: ' + err.message);
       }
     }
     await refreshState();
-    loadMessages();
   }
 
-  $('pill').addEventListener('click', () => { panelTouched = true; setPanel($('panel').hidden); });
-  setInterval(refreshTimes, 30000);
+  $('gear').addEventListener('click', () => { panelTouched = true; setPanel($('panel').hidden); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('panel').hidden) { panelTouched = true; setPanel(false); $('gear').focus(); }
+  });
+  // A click outside closes the panel, but only once the device is set up.
+  document.addEventListener('click', (e) => {
+    if ($('panel').hidden || $('panel').contains(e.target) || $('gear').contains(e.target)) return;
+    if ($('dot').classList.contains('ok')) { panelTouched = true; setPanel(false); }
+  });
+  $('mark-all').addEventListener('click', () => { markRead().then(render); });
   $('enable').addEventListener('click', enable);
   $('disable').addEventListener('click', disable);
-  $('show-code').addEventListener('click', async () => {
-    const sub = await registration.pushManager.getSubscription();
-    if (sub) showCode(sub);
-  });
-  $('copy').addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText($('code').value);
-      note('Code kopiert.');
-    } catch {
-      $('code').focus();
-      $('code').select();
-      note('Bitte den markierten Code von Hand kopieren.');
+  $('copy').addEventListener('click', copyCode);
+  document.querySelectorAll('[data-time]').forEach((b) => b.addEventListener('click', () => changeSettings({ timeMode: b.dataset.time })));
+  $('opt-badge').addEventListener('click', () => changeSettings({ badge: !settings.badge }));
+  $('opt-highlight').addEventListener('click', () => changeSettings({ highlight: !settings.highlight }));
+
+  // "Verlauf leeren" asks once more on the button itself.
+  let clearArmed = null;
+  $('clear').addEventListener('click', async () => {
+    if (!clearArmed) {
+      $('clear').textContent = 'Wirklich leeren?';
+      clearArmed = setTimeout(() => { clearArmed = null; $('clear').textContent = 'Verlauf leeren'; }, 4000);
+      return;
     }
+    clearTimeout(clearArmed);
+    clearArmed = null;
+    $('clear').textContent = 'Verlauf leeren';
+    await withStore('messages', 'readwrite', (s) => { s.clear(); }).catch(() => {});
+    render();
   });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) loadMessages(); });
-  window.addEventListener('focus', loadMessages);
+
+  setInterval(refreshTimes, 30000);
+  const wake = () => { render(); if (registration) registration.update().catch(() => {}); };
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
+  window.addEventListener('focus', wake);
 
   start();
 })();
