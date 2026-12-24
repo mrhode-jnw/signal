@@ -91,6 +91,15 @@
     font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
   }
 
+  /* Figures at the top (status pushes) */
+  #status { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .tile { display: block; background: var(--ink); color: var(--bg); border-radius: 16px; padding: 14px 18px 16px; text-decoration: none; }
+  .tile-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 13px; }
+  .tile-label { font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; font-size: 12px; }
+  .tile .stand { opacity: 0.75; white-space: nowrap; }
+  .tile-value { font-size: 44px; font-weight: 700; line-height: 1.1; letter-spacing: -0.02em; margin-top: 4px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .tile-detail { font-size: 14px; opacity: 0.8; margin-top: 4px; white-space: pre-wrap; }
+
   /* Filter by service */
   #chips { display: flex; gap: 8px; overflow-x: auto; margin: 0 -18px; padding: 2px 18px; scrollbar-width: none; }
   #chips::-webkit-scrollbar { display: none; }
@@ -188,6 +197,7 @@
     </div>
   </section>
 
+  <div id="status" hidden></div>
   <div id="chips" hidden></div>
   <div id="history"></div>
   <div id="empty" class="empty" hidden>Noch keine Mitteilungen auf diesem Gerät.</div>

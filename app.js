@@ -58,6 +58,17 @@
   };
   const kvSet = (key, value) => withStore('kv', 'readwrite', (s) => { s.put({ key, value }); }).catch(() => {});
 
+  async function readStatus() {
+    try {
+      const all = (await withStore('kv', 'readonly', (s) => s.getAll())) || [];
+      return all.filter((e) => String(e.key).startsWith('status:') && e.value)
+        .sort((x, y) => String(x.key).localeCompare(String(y.key)))
+        .map((e) => e.value);
+    } catch {
+      return [];
+    }
+  }
+
   // Marks the given messages as read, or all of them when no ids are given.
   async function markRead(ids) {
     const all = await readMessages();
@@ -262,7 +273,28 @@
     } catch {}
   }
 
+  // Figures sent as "status:" pushes, shown above the messages.
+  async function renderStatus() {
+    const box = $('status');
+    const items = await readStatus();
+    box.textContent = '';
+    box.hidden = items.length === 0;
+    for (const it of items) {
+      const url = linkOf(it);
+      const tile = el(url ? 'a' : 'div', 'tile');
+      if (url) { tile.href = url; tile.target = '_blank'; tile.rel = 'noopener'; }
+      const head = el('div', 'tile-head');
+      const stand = el('span', 'stand');
+      stand.append(document.createTextNode('Stand '), timeNode(it.ts));
+      head.append(el('span', 'tile-label', it.label || 'Status'), stand);
+      tile.append(head, el('div', 'tile-value', it.value));
+      if (it.detail) tile.append(el('div', 'tile-detail', it.detail));
+      box.append(tile);
+    }
+  }
+
   async function render() {
+    renderStatus();
     const all = await readMessages();
     const unreadAll = all.filter((m) => !m.read);
 

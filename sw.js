@@ -1,7 +1,7 @@
 // Service worker: shows incoming pushes, stores them on this device and keeps
 // the app available offline. All paths are relative so the app works in a subfolder.
 
-const CACHE = 'signal-shell-v9';
+const CACHE = 'signal-shell-v10';
 const SHELL = ['./', 'index.html', 'app.js', 'config.js', 'manifest.webmanifest', 'icons/icon-192.png'];
 const MAX_MESSAGES = 500;
 
@@ -41,6 +41,23 @@ async function saveMessage(message) {
   });
   db.close();
   return badge ? unread : -1;
+}
+
+// A push whose tag starts with "status:" is a figure to show at the top of the app
+// (for example today's bookings). Only the latest one per tag is kept; it does not
+// go into the history and does not count as unread.
+async function saveStatus(message) {
+  const db = await openDb();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction('kv', 'readwrite');
+    tx.objectStore('kv').put({
+      key: message.tag,
+      value: { label: message.source, value: message.title, detail: message.body, url: message.url, ts: message.ts },
+    });
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
 }
 
 self.addEventListener('install', (event) => {
@@ -97,6 +114,9 @@ self.addEventListener('push', (event) => {
     data: { url: message.url },
   };
   if (message.tag) options.tag = message.tag;
+  const isStatus = message.tag.startsWith('status:');
+  // A new figure replaces the previous notification quietly, where the device allows it.
+  if (isStatus) options.silent = true;
 
   event.waitUntil(
     Promise.all([
@@ -105,7 +125,7 @@ self.addEventListener('push', (event) => {
         message.source ? `${message.source} · ${message.title}` : message.title,
         options
       ),
-      saveMessage(message)
+      (isStatus ? saveStatus(message).then(() => 0) : saveMessage(message))
         .then((unread) => {
           if (unread > 0 && self.navigator.setAppBadge) return self.navigator.setAppBadge(unread);
         })
