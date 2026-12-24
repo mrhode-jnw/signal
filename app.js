@@ -69,6 +69,45 @@
     }
   }
 
+  // Figures also arrive without a notification: the sender publishes them encrypted for
+  // each device, with a key derived from this device's own push secret. Only this
+  // device can read its entry.
+  async function decryptStatus(doc, endpoint, authBuffer) {
+    const enc = new TextEncoder();
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(endpoint)));
+    let bin = '';
+    hash.forEach((x) => { bin += String.fromCharCode(x); });
+    const id = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const entry = doc && doc.devices && doc.devices[id];
+    if (!entry) return null;
+    const ikm = await crypto.subtle.importKey('raw', authBuffer, 'HKDF', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt: enc.encode('signal-status-v1'), info: enc.encode(endpoint) },
+      ikm, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64urlToBytes(entry.iv) }, key, b64urlToBytes(entry.data));
+    return JSON.parse(new TextDecoder().decode(plain));
+  }
+  window.SignalStatus = { decrypt: decryptStatus };
+
+  async function fetchStatus() {
+    const url = window.SIGNAL_CONFIG?.statusUrl;
+    if (!url || !registration) return;
+    try {
+      const sub = await registration.pushManager.getSubscription();
+      if (!sub) return;
+      const res = await fetch(url, { headers: { Accept: 'application/vnd.github.raw+json' }, cache: 'no-store' });
+      if (!res.ok) return;
+      const state = await decryptStatus(await res.json(), sub.endpoint, sub.getKey('auth'));
+      if (!state) return;
+      await withStore('kv', 'readwrite', (s) => {
+        for (const [key, value] of Object.entries(state)) {
+          if (key.startsWith('status:') && value && value.value != null) s.put({ key, value });
+        }
+      });
+      renderStatus();
+    } catch {}
+  }
+
   // Marks the given messages as read, or all of them when no ids are given.
   async function markRead(ids) {
     const all = await readMessages();
@@ -485,6 +524,7 @@
       }
     }
     await refreshState();
+    fetchStatus();
   }
 
   $('gear').addEventListener('click', () => { panelTouched = true; setPanel($('panel').hidden); });
@@ -520,7 +560,8 @@
   });
 
   setInterval(refreshTimes, 30000);
-  const wake = () => { render(); if (registration) registration.update().catch(() => {}); };
+  const wake = () => { render(); fetchStatus(); if (registration) registration.update().catch(() => {}); };
+  setInterval(() => { if (!document.hidden) fetchStatus(); }, 5 * 60000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
   window.addEventListener('focus', wake);
 
