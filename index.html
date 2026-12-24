@@ -51,8 +51,22 @@
   .btn.danger { color: var(--accent); }
   .btn.block { width: 100%; font-size: 15px; background: var(--raised); }
   .btn.block.primary { background: var(--accent); }
-  #gear { width: 44px; padding: 0; display: grid; place-items: center; position: relative; }
-  #gear[aria-expanded="true"] { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+  #gear, .btn.icon { width: 44px; padding: 0; display: grid; place-items: center; position: relative; }
+  #gear[aria-expanded="true"], #apps[aria-expanded="true"] { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+  #mark-all { display: inline-flex; align-items: center; gap: 8px; }
+  #mark-all svg { display: none; }
+  @media (max-width: 480px) { #mark-all { width: 44px; padding: 0; justify-content: center; } #mark-all span { display: none; } #mark-all svg { display: block; } }
+
+  /* Quick access to the most important pages */
+  #apps-menu {
+    position: absolute; top: 56px; right: 52px; min-width: 240px; max-width: 100%; z-index: 11;
+    background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 6px; box-shadow: var(--shadow);
+  }
+  @media (max-width: 560px) { #apps-menu { right: 0; left: 0; } }
+  #apps-menu a { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 6px 10px; border-radius: 11px; color: var(--ink); text-decoration: none; font-weight: 600; }
+  #apps-menu a:hover, #apps-menu a:focus-visible { background: var(--bg); }
+  #apps-menu .avatar { width: 32px; height: 32px; border-radius: 9px; margin: 0; font-size: 13px; }
+  #apps-menu .go { margin-left: auto; color: var(--muted); font-weight: 400; }
   #gear .flag { position: absolute; top: 7px; right: 7px; width: 9px; height: 9px; border-radius: 50%; background: var(--warn); border: 2px solid var(--card); box-sizing: content-box; }
 
   /* Settings panel: a popover on wide screens, a full-width card on phones */
@@ -147,13 +161,21 @@
       <span id="new-count" hidden></span>
     </div>
     <div class="tools">
-      <button id="mark-all" class="btn" hidden>Alle gelesen</button>
+      <button id="mark-all" class="btn" aria-label="Alle gelesen" hidden>
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 13l4 4L16 7"></path><path d="M11 17l1 1L22 8"></path></svg>
+        <span>Alle gelesen</span>
+      </button>
+      <button id="apps" class="btn icon" aria-label="Schnellzugriff" aria-expanded="false" aria-controls="apps-menu" hidden>
+        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"></rect><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"></rect><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"></rect><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"></rect></svg>
+      </button>
       <button id="gear" class="btn" aria-label="Einstellungen" aria-expanded="false" aria-controls="panel">
         <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"></path></svg>
         <span id="gear-flag" class="flag" hidden></span>
       </button>
     </div>
   </header>
+
+  <nav id="apps-menu" aria-label="Schnellzugriff" hidden></nav>
 
   <section id="panel" role="dialog" aria-label="Einstellungen" hidden>
     <div>

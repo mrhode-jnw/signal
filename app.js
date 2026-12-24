@@ -386,7 +386,31 @@
 
   // ---------- settings panel ----------
 
+  // Quick access: the pages listed under "shortcuts" in config.js.
+  function setApps(open) {
+    $('apps-menu').hidden = !open;
+    $('apps').setAttribute('aria-expanded', String(open));
+    if (open && !$('panel').hidden && $('dot').classList.contains('ok')) setPanel(false);
+  }
+
+  function renderShortcuts() {
+    const list = (window.SIGNAL_CONFIG?.shortcuts || []).filter((s) => s && s.label && /^https?:\/\//.test(s.url || ''));
+    $('apps').hidden = list.length === 0;
+    const menu = $('apps-menu');
+    menu.textContent = '';
+    for (const s of list) {
+      const a = el('a');
+      a.href = s.url;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.append(avatar(s.label), el('span', '', s.label), el('span', 'go', '↗'));
+      a.addEventListener('click', () => setApps(false));
+      menu.append(a);
+    }
+  }
+
   function setPanel(open) {
+    if (open) setApps(false);
     $('panel').hidden = !open;
     $('gear').setAttribute('aria-expanded', String(open));
     $('gear').setAttribute('aria-label', open ? 'Einstellungen schließen' : 'Einstellungen');
@@ -503,6 +527,7 @@
   async function start() {
     settings = { ...settings, ...((await kvGet('settings')) || {}) };
     syncOptions();
+    renderShortcuts();
     // Everything received before read marks existed counts as read.
     if (!(await kvGet('readInit'))) {
       await markRead();
@@ -533,8 +558,13 @@
     fetchStatus();
   }
 
+  $('apps').addEventListener('click', () => setApps($('apps-menu').hidden));
+  document.addEventListener('click', (e) => {
+    if (!$('apps-menu').hidden && !$('apps-menu').contains(e.target) && !$('apps').contains(e.target)) setApps(false);
+  });
   $('gear').addEventListener('click', () => { panelTouched = true; setPanel($('panel').hidden); });
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('apps-menu').hidden) { setApps(false); $('apps').focus(); return; }
     if (e.key === 'Escape' && !$('panel').hidden) { panelTouched = true; setPanel(false); $('gear').focus(); }
   });
   // A click outside closes the panel, but only once the device is set up.
