@@ -46,7 +46,13 @@
 
   async function readMessages() {
     try {
-      const all = (await withStore('messages', 'readonly', (s) => s.getAll())) || [];
+      let all = (await withStore('messages', 'readonly', (s) => s.getAll())) || [];
+      // A figure that reached an older version of the app as a message is not part of the history.
+      const stray = all.filter((m) => String(m.tag || '').startsWith('status:'));
+      if (stray.length) {
+        await withStore('messages', 'readwrite', (s) => { stray.forEach((m) => s.delete(m.id)); }).catch(() => {});
+        all = all.filter((m) => !stray.includes(m));
+      }
       return all.sort((a, b) => b.ts - a.ts);
     } catch {
       return [];
@@ -324,9 +330,9 @@
       if (url) { tile.href = url; tile.target = '_blank'; tile.rel = 'noopener'; }
       const head = el('div', 'tile-head');
       const stand = el('span', 'stand');
-      stand.append(document.createTextNode('Stand '), timeNode(it.ts));
-      head.append(el('span', 'tile-label', it.label || 'Status'), stand);
-      tile.append(head, el('div', 'tile-value', it.value));
+      stand.append(timeNode(it.ts));
+      head.append(el('span', 'tile-label', it.label || 'Status'), el('span', 'tile-value', it.value), stand);
+      tile.append(head);
       if (it.detail) tile.append(el('div', 'tile-detail', it.detail));
       box.append(tile);
     }
