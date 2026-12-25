@@ -99,8 +99,14 @@
   // the same id, so nothing shows twice. What was already taken over once, or was sent
   // before the history was last cleared, is not brought back.
   // On a newly installed app the list is the history: it comes back as read, without a mark.
-  const sameMessage = (x, y) => x.title === y.title && String(x.body || '') === String(y.body || '') &&
-    Math.abs(x.ts - y.ts) < 30 * 60000;
+  // The sender may since have removed the service's name from the front of the title.
+  const bareTitle = (m) => {
+    const t = String(m.title || '').trim();
+    const i = t.indexOf(': ');
+    return (i > 0 && i <= 40 ? t.slice(i + 2) : t).toLowerCase();
+  };
+  const sameMessage = (x, y) => Math.abs(x.ts - y.ts) < 30 * 60000 &&
+    (x.title === y.title || bareTitle(x) === bareTitle(y));
   async function importInbox(list) {
     if (!Array.isArray(list) || !list.length) return 0;
     const valid = list.filter((m) => m && typeof m.id === 'string' && m.id && typeof m.title === 'string' && m.title &&
@@ -121,7 +127,9 @@
       await withStore('messages', 'readwrite', (s) => {
         twins.forEach((m) => s.delete(m.id));
         missed.forEach((m) => s.put({ id: m.id, source: String(m.source || ''), title: m.title, body: String(m.body || ''),
-          url: String(m.url || ''), tag: String(m.tag || ''), ts: m.ts, read: restore, late: !restore }));
+          url: String(m.url || ''), tag: String(m.tag || ''), ts: m.ts,
+          // older than a day: part of the history, not news
+          read: restore || m.ts < Date.now() - 86400000, late: !restore }));
       });
     }
     const ids = [...seen, ...valid.map((m) => m.id).filter((id) => !seen.has(id))].slice(-600);
