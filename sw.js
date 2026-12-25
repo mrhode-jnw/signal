@@ -1,7 +1,7 @@
 // Service worker: shows incoming pushes, stores them on this device and keeps
 // the app available offline. All paths are relative so the app works in a subfolder.
 
-const CACHE = 'signal-shell-v13';
+const CACHE = 'signal-shell-v14';
 const SHELL = ['./', 'index.html', 'app.js', 'config.js', 'manifest.webmanifest', 'icons/icon-192.png'];
 const MAX_MESSAGES = 500;
 
@@ -27,12 +27,16 @@ async function saveMessage(message) {
   await new Promise((resolve, reject) => {
     const tx = db.transaction(['messages', 'kv'], 'readwrite');
     const store = tx.objectStore('messages');
-    store.put(message);
-    const all = store.getAll();
-    all.onsuccess = () => {
-      const sorted = all.result.sort((a, b) => b.ts - a.ts);
-      sorted.slice(MAX_MESSAGES).forEach((m) => store.delete(m.id));
-      unread = sorted.slice(0, MAX_MESSAGES).filter((m) => !m.read).length;
+    // The app may already have taken this message from the fetched list (a late push): keep its read mark.
+    const old = store.get(message.id);
+    old.onsuccess = () => {
+      store.put(old.result ? { ...message, read: Boolean(old.result.read) } : message);
+      const all = store.getAll();
+      all.onsuccess = () => {
+        const sorted = all.result.sort((a, b) => b.ts - a.ts);
+        sorted.slice(MAX_MESSAGES).forEach((m) => store.delete(m.id));
+        unread = sorted.slice(0, MAX_MESSAGES).filter((m) => !m.read).length;
+      };
     };
     const opts = tx.objectStore('kv').get('settings');
     opts.onsuccess = () => { if (opts.result && opts.result.value && opts.result.value.badge === false) badge = false; };

@@ -1,5 +1,6 @@
 // Öffentlicher Schlüssel, darf hier stehen.
-// statusUrl: verschlüsselte Kennzahlen für die Kachel oben (nur das jeweilige Gerät kann seinen Eintrag lesen).
+// statusUrl: verschlüsselte Kennzahlen für die Kachel oben und die letzten Mitteilungen zum Nachholen,
+//   falls ein Push ein Gerät nicht erreicht hat (nur das jeweilige Gerät kann seinen Eintrag lesen).
 // shortcuts: Schnellzugriff oben neben dem Zahnrad (Name und Link; die Seiten selbst bleiben privat).
 window.SIGNAL_CONFIG = {
   shortcuts: [

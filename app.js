@@ -93,7 +93,31 @@
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64urlToBytes(entry.iv) }, key, b64urlToBytes(entry.data));
     return JSON.parse(new TextDecoder().decode(plain));
   }
-  window.SignalStatus = { decrypt: decryptStatus };
+
+  // Messages also arrive without a push: the same encrypted file carries the recent
+  // messages ("inbox"). A message whose push never reached this device is added here, with
+  // the same id, so nothing shows twice. What was already taken over once, or was sent
+  // before the history was last cleared, is not brought back.
+  async function importInbox(list) {
+    if (!Array.isArray(list) || !list.length) return 0;
+    const valid = list.filter((m) => m && typeof m.id === 'string' && m.id && typeof m.title === 'string' && m.title &&
+      Number.isFinite(m.ts) && !String(m.tag || '').startsWith('status:'));
+    if (!valid.length) return 0;
+    const have = new Set((await readMessages()).map((m) => m.id));
+    const seen = new Set((await kvGet('inboxSeen')) || []);
+    const clearedAt = Number(await kvGet('clearedAt')) || 0;
+    const missed = valid.filter((m) => !have.has(m.id) && !seen.has(m.id) && m.ts > clearedAt);
+    if (missed.length) {
+      await withStore('messages', 'readwrite', (s) => {
+        missed.forEach((m) => s.put({ id: m.id, source: String(m.source || ''), title: m.title, body: String(m.body || ''),
+          url: String(m.url || ''), tag: String(m.tag || ''), ts: m.ts, read: false, late: true }));
+      });
+    }
+    const ids = [...seen, ...valid.map((m) => m.id).filter((id) => !seen.has(id))].slice(-300);
+    if (ids.length !== seen.size) await kvSet('inboxSeen', ids);
+    return missed.length;
+  }
+  window.SignalStatus = { decrypt: decryptStatus, importInbox };
 
   async function fetchStatus() {
     const url = window.SIGNAL_CONFIG?.statusUrl;
@@ -111,6 +135,7 @@
         }
       });
       renderStatus();
+      if (await importInbox(state.inbox)) render();
     } catch {}
   }
 
@@ -241,7 +266,10 @@
   function textBlock(m, unread) {
     const text = el('div', 'text');
     const meta = el('div', 'meta');
-    meta.append(el('span', 'source', m.source || 'Signal'), timeNode(m.ts));
+    const source = el('span', 'source', m.source || 'Signal');
+    // Taken from the fetched list because the push did not reach this device.
+    if (m.late) source.append(el('span', 'late', ' · nachgeholt'));
+    meta.append(source, timeNode(m.ts));
     const title = el('div', 'title');
     if (unread) {
       const mark = el('span', 'mark');
@@ -592,6 +620,7 @@
     clearArmed = null;
     $('clear').textContent = 'Verlauf leeren';
     await withStore('messages', 'readwrite', (s) => { s.clear(); }).catch(() => {});
+    await kvSet('clearedAt', Date.now());   // the fetched list must not bring them back
     render();
   });
 
