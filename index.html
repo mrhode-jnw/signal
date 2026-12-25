@@ -219,6 +219,18 @@
       <p id="status-note" class="hint"></p>
     </div>
     <div class="rule"></div>
+    <div>
+      <h2>Sicherung</h2>
+      <p class="hint" style="margin:0 0 10px">Nimmt Verlauf, Gelesen-Status und Einstellungen auf ein neu installiertes Gerät mit: vor dem Löschen kopieren, danach einfügen.</p>
+      <div class="stack">
+        <button id="backup-copy" class="btn block">Sicherung kopieren</button>
+        <button id="backup-paste" class="btn block">Sicherung einfügen</button>
+      </div>
+      <textarea id="backup-text" rows="4" hidden aria-label="Sicherung" placeholder="Sicherung hier einfügen"></textarea>
+      <button id="backup-apply" class="btn block primary" style="margin-top:8px" hidden>Übernehmen</button>
+      <p id="backup-note" class="hint"></p>
+    </div>
+    <div class="rule"></div>
     <div class="foot">
       <span id="total"></span>
       <button id="clear" class="btn">Verlauf leeren</button>

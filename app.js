@@ -607,6 +607,127 @@
     refreshState();
   }
 
+  // ---------- backup: take everything along to a newly installed app ----------
+  // History, read marks, figures and settings travel as one text through the clipboard.
+  // The registration for notifications cannot travel: a new installation gets a new one.
+
+  const BACKUP_KEYS = ['settings', 'inboxSeen', 'clearedAt', 'readInit', 'inboxInit'];
+
+  async function packBytes(bytes, method) {
+    const stream = new Blob([bytes]).stream().pipeThrough(method);
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+  const bytesToB64 = (bytes) => {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  };
+  const b64ToBytes = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+
+  async function makeBackup() {
+    const kv = (await withStore('kv', 'readonly', (s) => s.getAll())) || [];
+    const data = {
+      v: 1,
+      at: Date.now(),
+      messages: await readMessages(),
+      kv: kv.filter((e) => BACKUP_KEYS.includes(e.key) || String(e.key).startsWith('status:')),
+    };
+    const raw = new TextEncoder().encode(JSON.stringify(data));
+    try {
+      if ('CompressionStream' in window) return 'SIGNAL1G:' + bytesToB64(await packBytes(raw, new CompressionStream('gzip')));
+    } catch {}
+    return 'SIGNAL1J:' + bytesToB64(raw);
+  }
+
+  async function readBackup(text) {
+    const m = /SIGNAL1([GJ]):([A-Za-z0-9+/=]+)/.exec(String(text).replace(/\s+/g, ''));
+    if (!m) throw new Error('Das ist keine Signal-Sicherung.');
+    let bytes = b64ToBytes(m[2]);
+    if (m[1] === 'G') bytes = await packBytes(bytes, new DecompressionStream('gzip'));
+    const data = JSON.parse(new TextDecoder().decode(bytes));
+    if (!data || data.v !== 1 || !Array.isArray(data.messages) || !Array.isArray(data.kv)) throw new Error('Die Sicherung ist unvollständig.');
+    return data;
+  }
+
+  async function applyBackup(text) {
+    const data = await readBackup(text);
+    const messages = data.messages.filter((x) => x && typeof x.id === 'string' && x.id && typeof x.title === 'string' && Number.isFinite(x.ts))
+      .map((x) => ({ id: x.id, source: String(x.source || ''), title: x.title, body: String(x.body || ''), url: String(x.url || ''),
+        tag: String(x.tag || ''), ts: x.ts, read: Boolean(x.read), ...(x.late ? { late: true } : {}) }));
+    // What this device received since the backup was made stays as it is.
+    const local = await readMessages();
+    const have = new Set(local.map((x) => x.id));
+    const fresh = messages.filter((x) => !have.has(x.id) && !local.some((y) => sameMessage(x, y)));
+    const seenNow = (await kvGet('inboxSeen')) || [];
+    await withStore('messages', 'readwrite', (s) => { fresh.forEach((x) => s.put(x)); });
+    await withStore('kv', 'readwrite', (s) => {
+      for (const e of data.kv) {
+        if (!e || typeof e.key !== 'string') continue;
+        if (e.key === 'inboxSeen') s.put({ key: e.key, value: [...new Set([...(Array.isArray(e.value) ? e.value : []), ...seenNow])].slice(-600) });
+        else if (BACKUP_KEYS.includes(e.key) || e.key.startsWith('status:')) s.put({ key: e.key, value: e.value });
+      }
+      s.put({ key: 'inboxInit', value: true });
+      s.put({ key: 'readInit', value: true });
+    });
+    settings = { timeMode: 'minutes', badge: true, highlight: true, ...((await kvGet('settings')) || {}) };
+    syncOptions();
+    renderShortcuts();
+    render();
+    return { added: fresh.length, total: messages.length, at: data.at };
+  }
+  window.SignalBackup = { make: makeBackup, apply: applyBackup };
+
+  function backupNote(text) { $('backup-note').textContent = text || ''; }
+
+  async function copyBackup() {
+    backupNote('');
+    const text = makeBackup();
+    const count = (await readMessages()).length;
+    const done = () => backupNote(`Sicherung kopiert (${count} Mitteilungen). Jetzt kann die App gelöscht werden; nach der Neuinstallation hier „Sicherung einfügen“.`);
+    try {
+      // Safari only allows copying when the text is handed over as a promise right at the tap.
+      await navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then((t) => new Blob([t], { type: 'text/plain' })) })]);
+      done();
+      return;
+    } catch {}
+    try {
+      await navigator.clipboard.writeText(await text);
+      done();
+    } catch {
+      $('backup-text').value = await text;
+      $('backup-text').hidden = false;
+      $('backup-apply').hidden = true;
+      $('backup-text').focus();
+      $('backup-text').select();
+      backupNote('Bitte den markierten Text von Hand kopieren.');
+    }
+  }
+
+  async function pasteBackup() {
+    backupNote('Sicherung in das Feld einfügen, dann „Übernehmen“.');
+    $('backup-text').value = '';
+    $('backup-text').hidden = false;
+    $('backup-apply').hidden = false;
+    $('backup-text').focus();
+    try {
+      const text = await navigator.clipboard.readText();
+      if (/SIGNAL1[GJ]:/.test(text) && !$('backup-text').value) $('backup-text').value = text;
+    } catch {}
+  }
+
+  async function useBackup() {
+    try {
+      const r = await applyBackup($('backup-text').value);
+      $('backup-text').hidden = true;
+      $('backup-apply').hidden = true;
+      $('backup-text').value = '';
+      const when = new Date(r.at).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' });
+      backupNote(`Übernommen: ${r.added} von ${r.total} Mitteilungen neu, dazu Einstellungen und Kennzahlen (Sicherung vom ${when}).`);
+    } catch (err) {
+      backupNote('Nicht übernommen: ' + (err && err.message ? err.message : 'unbekannter Fehler'));
+    }
+  }
+
   // ---------- start ----------
 
   async function start() {
@@ -663,6 +784,9 @@
   $('copy').addEventListener('click', copyCode);
   document.querySelectorAll('[data-time]').forEach((b) => b.addEventListener('click', () => changeSettings({ timeMode: b.dataset.time })));
   $('opt-badge').addEventListener('click', () => changeSettings({ badge: !settings.badge }));
+  $('backup-copy').addEventListener('click', copyBackup);
+  $('backup-paste').addEventListener('click', pasteBackup);
+  $('backup-apply').addEventListener('click', useBackup);
   $('opt-highlight').addEventListener('click', () => changeSettings({ highlight: !settings.highlight }));
   $('opt-claude').addEventListener('click', () => changeSettings({ claudeApp: !claudeAppOn() }).then(renderShortcuts));
 
