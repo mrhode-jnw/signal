@@ -98,24 +98,36 @@
   // messages ("inbox"). A message whose push never reached this device is added here, with
   // the same id, so nothing shows twice. What was already taken over once, or was sent
   // before the history was last cleared, is not brought back.
+  // On a newly installed app the list is the history: it comes back as read, without a mark.
+  const sameMessage = (x, y) => x.title === y.title && String(x.body || '') === String(y.body || '') &&
+    Math.abs(x.ts - y.ts) < 30 * 60000;
   async function importInbox(list) {
     if (!Array.isArray(list) || !list.length) return 0;
     const valid = list.filter((m) => m && typeof m.id === 'string' && m.id && typeof m.title === 'string' && m.title &&
       Number.isFinite(m.ts) && !String(m.tag || '').startsWith('status:'));
     if (!valid.length) return 0;
-    const have = new Set((await readMessages()).map((m) => m.id));
+    const local = await readMessages();
+    const have = new Set(local.map((m) => m.id));
     const seen = new Set((await kvGet('inboxSeen')) || []);
     const clearedAt = Number(await kvGet('clearedAt')) || 0;
-    const missed = valid.filter((m) => !have.has(m.id) && !seen.has(m.id) && m.ts > clearedAt);
-    if (missed.length) {
+    const restore = seen.size === 0 && !(await kvGet('inboxInit'));
+    // A message recorded again later under a new id (same text, about the same time) is
+    // the one this device already has, not a missed one.
+    const pushed = local.filter((m) => !m.late);
+    const missed = valid.filter((m) => !have.has(m.id) && !seen.has(m.id) && m.ts > clearedAt &&
+      !pushed.some((p) => sameMessage(p, m)));
+    const twins = local.filter((m) => m.late && pushed.some((p) => sameMessage(p, m)));
+    if (missed.length || twins.length) {
       await withStore('messages', 'readwrite', (s) => {
+        twins.forEach((m) => s.delete(m.id));
         missed.forEach((m) => s.put({ id: m.id, source: String(m.source || ''), title: m.title, body: String(m.body || ''),
-          url: String(m.url || ''), tag: String(m.tag || ''), ts: m.ts, read: false, late: true }));
+          url: String(m.url || ''), tag: String(m.tag || ''), ts: m.ts, read: restore, late: !restore }));
       });
     }
-    const ids = [...seen, ...valid.map((m) => m.id).filter((id) => !seen.has(id))].slice(-300);
+    const ids = [...seen, ...valid.map((m) => m.id).filter((id) => !seen.has(id))].slice(-600);
     if (ids.length !== seen.size) await kvSet('inboxSeen', ids);
-    return missed.length;
+    if (restore) await kvSet('inboxInit', true);
+    return missed.length + twins.length;
   }
   window.SignalStatus = { decrypt: decryptStatus, importInbox };
 
