@@ -119,24 +119,49 @@
   }
   window.SignalStatus = { decrypt: decryptStatus, importInbox };
 
-  async function fetchStatus() {
+  // Why the figures at the top are (not) there; shown in the settings.
+  let statusNote = '';
+  let statusFetchedAt = 0;
+  function setStatusNote(text) {
+    statusNote = text;
+    const node = $('status-note');
+    if (node) node.textContent = text;
+  }
+
+  async function fetchStatus(force) {
     const url = window.SIGNAL_CONFIG?.statusUrl;
-    if (!url || !registration) return;
+    if (!url) return;
+    if (!force && Date.now() - statusFetchedAt < 60000) return; // focus and visibility fire together
+    statusFetchedAt = Date.now();
     try {
-      const sub = await registration.pushManager.getSubscription();
-      if (!sub) return;
-      const res = await fetch(url, { headers: { Accept: 'application/vnd.github.raw+json' }, cache: 'no-store' });
-      if (!res.ok) return;
+      const sub = registration ? await registration.pushManager.getSubscription() : null;
+      if (!sub) { setStatusNote('Kennzahlen: erst nach „Mitteilungen aktivieren“ auf diesem Gerät.'); return; }
+      // The browser's own cache revalidates the file; an unchanged file does not count
+      // against GitHub's limit for anonymous requests.
+      const res = await fetch(url, { headers: { Accept: 'application/vnd.github.raw+json' } });
+      const at = new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+      if (!res.ok) {
+        const limited = res.status === 403 || res.status === 429;
+        setStatusNote(`Kennzahlen: Abruf fehlgeschlagen (${res.status}${limited ? ', zu viele Abrufe von diesem Anschluss' : ''}), ${at}.`);
+        return;
+      }
       const state = await decryptStatus(await res.json(), sub.endpoint, sub.getKey('auth'));
-      if (!state) return;
+      if (!state) {
+        setStatusNote('Kennzahlen: kein Eintrag für dieses Gerät. Sein Geräte-Code fehlt im Secret SUBSCRIPTIONS oder ist veraltet.');
+        return;
+      }
       await withStore('kv', 'readwrite', (s) => {
         for (const [key, value] of Object.entries(state)) {
           if (key.startsWith('status:') && value && value.value != null) s.put({ key, value });
         }
       });
+      setStatusNote(`Kennzahlen: aktuell (geprüft ${at}).`);
       renderStatus();
-      if (await importInbox(state.inbox)) render();
-    } catch {}
+      // Messages whose push did not arrive; a problem there is not a problem of the figures.
+      try { if (await importInbox(state.inbox)) render(); } catch {}
+    } catch (err) {
+      setStatusNote('Kennzahlen: Abruf fehlgeschlagen (' + (err && err.message ? err.message : 'unbekannter Fehler') + ').');
+    }
   }
 
   // Marks the given messages as read, or all of them when no ids are given.
@@ -252,6 +277,23 @@
     return node;
   }
 
+  // Links to claude.ai (dashboards and other artifacts) can open in the Claude app
+  // instead of the browser: the app answers to claude:// links. On by default on a
+  // computer, off on a phone, and switchable in the settings.
+  const claudeAppOn = () => (settings.claudeApp == null ? !isIOS && !/Android/.test(navigator.userAgent) : settings.claudeApp);
+  function applyLink(a, url) {
+    const m = claudeAppOn() ? /^https:\/\/claude\.ai\/(.+)$/.exec(url) : null;
+    if (m) {
+      a.href = 'claude://claude.ai/' + m[1];
+      a.removeAttribute('target');
+      a.title = 'Öffnet in der Claude-App';
+    } else {
+      a.href = url;
+      a.target = '_blank';
+      a.rel = 'noopener';
+    }
+  }
+
   const linkOf = (m) => (m.url && /^https?:\/\//.test(m.url) ? m.url : '');
   const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
 
@@ -291,9 +333,7 @@
     const url = linkOf(m);
     if (url) {
       const open = el('a', 'open', 'Öffnen');
-      open.href = url;
-      open.target = '_blank';
-      open.rel = 'noopener';
+      applyLink(open, url);
       open.addEventListener('click', () => { markRead([m.id]).then(render); });
       acts.append(open, el('span', 'host', hostOf(url)));
     }
@@ -311,9 +351,7 @@
     const url = linkOf(m);
     const row = el(url ? 'a' : 'div', 'row');
     if (url) {
-      row.href = url;
-      row.target = '_blank';
-      row.rel = 'noopener';
+      applyLink(row, url);
       if (!m.read) row.addEventListener('click', () => { markRead([m.id]).then(render); });
     }
     const text = textBlock(m, !m.read);
@@ -355,7 +393,7 @@
     for (const it of items) {
       const url = linkOf(it);
       const tile = el(url ? 'a' : 'div', 'tile');
-      if (url) { tile.href = url; tile.target = '_blank'; tile.rel = 'noopener'; }
+      if (url) applyLink(tile, url);
       const head = el('div', 'tile-head');
       const stand = el('span', 'stand');
       stand.append(timeNode(it.ts));
@@ -428,9 +466,7 @@
     menu.textContent = '';
     for (const s of list) {
       const a = el('a');
-      a.href = s.url;
-      a.target = '_blank';
-      a.rel = 'noopener';
+      applyLink(a, s.url);
       a.append(avatar(s.label), el('span', '', s.label), el('span', 'go', '↗'));
       a.addEventListener('click', () => setApps(false));
       menu.append(a);
@@ -460,6 +496,7 @@
     document.querySelectorAll('[data-time]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.time === settings.timeMode)));
     $('opt-badge').setAttribute('aria-checked', String(settings.badge));
     $('opt-highlight').setAttribute('aria-checked', String(settings.highlight));
+    $('opt-claude').setAttribute('aria-checked', String(claudeAppOn()));
     if (!('setAppBadge' in navigator)) {
       $('opt-badge').disabled = true;
       $('badge-sub').textContent = 'Auf diesem Gerät nicht verfügbar';
@@ -534,7 +571,7 @@
       note('Aktivieren fehlgeschlagen: ' + err.message);
     } finally {
       $('enable').disabled = false;
-      refreshState();
+      refreshState().then(() => fetchStatus(true));
     }
   }
 
@@ -607,6 +644,7 @@
   document.querySelectorAll('[data-time]').forEach((b) => b.addEventListener('click', () => changeSettings({ timeMode: b.dataset.time })));
   $('opt-badge').addEventListener('click', () => changeSettings({ badge: !settings.badge }));
   $('opt-highlight').addEventListener('click', () => changeSettings({ highlight: !settings.highlight }));
+  $('opt-claude').addEventListener('click', () => changeSettings({ claudeApp: !claudeAppOn() }).then(renderShortcuts));
 
   // "Verlauf leeren" asks once more on the button itself.
   let clearArmed = null;
