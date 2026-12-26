@@ -114,6 +114,24 @@
   .tile .stand { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
   .tile-detail { font-size: 12px; color: var(--muted); margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+  /* Two views: messages and "Heute" */
+  #tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: var(--line); border-radius: 13px; padding: 4px; margin-bottom: 14px; }
+  #tabs button { min-height: 38px; border: 0; border-radius: 10px; background: transparent; font-size: 15px; font-weight: 600; color: var(--muted); }
+  #tabs button[aria-selected="true"] { background: var(--raised); color: var(--ink); }
+  #tabs .n { color: var(--accent); }
+  .box { display: block; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px 18px 16px; }
+  .box p { margin: 0; }
+  .box .hint { margin-top: 6px; }
+  .box .open { display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px; margin-top: 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--raised); color: var(--ink); font-size: 14px; font-weight: 600; text-decoration: none; }
+  .box ul.points { margin: 12px 0 0; display: grid; gap: 8px; }
+  .box ul.points li { padding-left: 18px; position: relative; overflow-wrap: anywhere; }
+  .box ul.points li::before { content: ""; position: absolute; left: 0; top: 0.5em; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+  .todo { padding: 11px 0; border-bottom: 1px solid var(--line); }
+  .todo:last-child { border-bottom: 0; }
+  .todo .name { font-weight: 600; overflow-wrap: anywhere; }
+  .todo .sub { font-size: 13px; color: var(--muted); }
+  .todo .late { color: var(--accent); font-weight: 600; }
+
   /* Filter by service */
   #chips { display: flex; gap: 8px; overflow-x: auto; margin: 0 -18px; padding: 2px 18px; scrollbar-width: none; }
   #chips::-webkit-scrollbar { display: none; }
@@ -239,9 +257,16 @@
   </section>
 
   <div id="status" hidden></div>
-  <div id="chips" hidden></div>
-  <div id="history"></div>
-  <div id="empty" class="empty" hidden>Noch keine Mitteilungen auf diesem Gerät.</div>
+  <div id="tabs" role="tablist" aria-label="Ansicht">
+    <button role="tab" id="tab-messages" aria-selected="true" aria-controls="view-messages">Mitteilungen</button>
+    <button role="tab" id="tab-today" aria-selected="false" aria-controls="view-today">Heute</button>
+  </div>
+  <div id="view-messages" role="tabpanel" aria-labelledby="tab-messages">
+    <div id="chips" hidden></div>
+    <div id="history"></div>
+    <div id="empty" class="empty" hidden>Noch keine Mitteilungen auf diesem Gerät.</div>
+  </div>
+  <div id="view-today" role="tabpanel" aria-labelledby="tab-today" hidden></div>
 </main>
 <script src="config.js"></script>
 <script src="app.js"></script>

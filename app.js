@@ -536,6 +536,7 @@
     $('total').textContent = all.length === 1 ? '1 Mitteilung auf diesem Gerät' : all.length + ' Mitteilungen auf diesem Gerät';
     $('clear').disabled = all.length === 0;
     setBadge(unreadAll.length);
+    $('tab-messages').replaceChildren('Mitteilungen', ...(unreadAll.length ? [el('span', 'n', ' ' + unreadAll.length)] : []));
 
     renderChips(all);
     const shown = filter ? all.filter((m) => (m.source || '') === filter) : all;
@@ -569,6 +570,130 @@
 
   function refreshTimes() {
     document.querySelectorAll('time[data-ts]').forEach((t) => { t.textContent = timeLabel(Number(t.dataset.ts)); });
+  }
+
+  // ---------- view "Heute": briefing, due to-dos, routines that need attention ----------
+  // The content comes from the private repository the read marks use (today.json).
+
+  let view = 'messages';
+  let todayNote = '';
+  let todayFetchedAt = 0;
+  const TODO_SHOWN = 4;
+  let showAllLate = false;
+
+  const isoToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const dayShort = (iso) => (/^\d{4}-\d{2}-\d{2}/.test(iso || '') ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}.` : '');
+  const standText = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? timeLabel(t) : ''; };
+
+  function setView(next) {
+    view = next;
+    for (const name of ['messages', 'today']) {
+      $('view-' + name).hidden = name !== view;
+      $('tab-' + name).setAttribute('aria-selected', String(name === view));
+    }
+    if (view === 'today') { renderToday(); fetchToday(); }
+  }
+
+  async function fetchToday(force) {
+    if (!force && Date.now() - todayFetchedAt < 60000) return;
+    const access = await kvGet('sync');
+    if (!access) { todayNote = 'Dieses Gerät hat noch keinen Zugang. Er kommt mit der nächsten stündlichen Aktualisierung.'; if (view === 'today') renderToday(); return; }
+    todayFetchedAt = Date.now();
+    try {
+      const res = await fetch(`https://api.github.com/repos/${access.repo}/contents/today.json`, { cache: 'no-store',
+        headers: { Authorization: 'Bearer ' + access.token, Accept: 'application/vnd.github.raw+json' } });
+      if (res.status === 401) throw new Error('Zugang abgelaufen, SYNC_TOKEN erneuern');
+      if (!res.ok) throw new Error('Fehler ' + res.status);
+      const data = await res.json();
+      if (!data || data.v !== 1) throw new Error('unbekanntes Format');
+      await kvSet('today', data);
+      todayNote = '';
+    } catch (err) {
+      todayNote = 'Gerade nicht aktualisierbar (' + (err && err.message ? err.message : 'unbekannter Fehler') + ').';
+    }
+    if (view === 'today') renderToday();
+  }
+
+  const openButton = (text, url) => { const a = el('a', 'open', text); applyLink(a, url); return a; };
+
+  async function renderToday() {
+    const box = $('view-today');
+    const data = await kvGet('today');
+    const out = [];
+    const today = isoToday();
+    const cockpit = (window.SIGNAL_CONFIG?.shortcuts || []).find((s) => s.label === 'Cockpit');
+    if (todayNote) out.push(el('p', 'hint', todayNote));
+    if (!data) {
+      if (!todayNote) out.push(el('p', 'hint', 'Wird geladen …'));
+      box.replaceChildren(...out);
+      return;
+    }
+
+    // To-dos
+    out.push(el('h2', '', 'To-dos'));
+    const tBox = el('div', 'box');
+    if (!data.todos) {
+      tBox.append(el('p', '', 'Noch keine To-dos vom Cockpit. Sie erscheinen nach seinem nächsten Lauf.'));
+    } else {
+      const due = data.todos.items.filter((t) => t.due === today);
+      const late = data.todos.items.filter((t) => t.due < today).sort((a, b) => b.due.localeCompare(a.due)); // newest first
+      const rank = { hoch: 0, mittel: 1, niedrig: 2 };
+      due.sort((a, b) => (rank[a.prio] ?? 3) - (rank[b.prio] ?? 3));
+      const row = (t, isLate) => {
+        const r = el('div', 'todo');
+        const sub = el('div', 'sub');
+        sub.append(isLate ? el('span', 'late', 'fällig seit ' + dayShort(t.due)) : el('span', '', 'heute fällig'));
+        const more = [t.prio === 'hoch' ? 'Priorität hoch' : '', t.project].filter(Boolean).join(' · ');
+        if (more) sub.append(document.createTextNode(' · ' + more));
+        r.append(el('div', 'name', t.title), sub);
+        return r;
+      };
+      if (!due.length) tBox.append(el('p', '', 'Heute ist nichts fällig.'));
+      due.forEach((t) => tBox.append(row(t, false)));
+      const shown = showAllLate ? late : late.slice(0, TODO_SHOWN);
+      shown.forEach((t) => tBox.append(row(t, true)));
+      if (late.length > shown.length) {
+        const more = el('button', 'open', `${late.length - shown.length} weitere überfällige zeigen`);
+        more.addEventListener('click', () => { showAllLate = true; renderToday(); });
+        tBox.append(more, document.createTextNode(' '));
+      }
+      tBox.append(el('p', 'hint', 'Stand des Cockpits: ' + standText(data.todos.stand)));
+    }
+    if (cockpit) tBox.append(openButton('Cockpit öffnen', cockpit.url));
+    out.push(tBox);
+
+    // Briefing
+    out.push(el('h2', '', 'Morning Briefing'));
+    const b = data.briefing;
+    const bBox = el('div', 'box');
+    if (!b) bBox.append(el('p', '', 'Das Briefing ist gerade nicht verfügbar.'));
+    else {
+      if (b.fuer !== today) bBox.append(el('p', 'hint', `Das Briefing für heute liegt noch nicht vor. Hier steht das vom ${dayShort(b.fuer)}`));
+      if (b.lage) bBox.append(el('p', '', b.lage));
+      if (b.kritisch.length) {
+        const ul = el('ul', 'points');
+        b.kritisch.forEach((k) => ul.append(el('li', '', k)));
+        bBox.append(ul);
+      }
+      bBox.append(el('p', 'hint', `Berichtstag ${dayShort(b.berichtstag)}` + (b.warnungen ? ` · ${b.warnungen} ${b.warnungen === 1 ? 'weitere Warnung' : 'weitere Warnungen'} im Briefing` : '')));
+      bBox.append(openButton('Briefing öffnen', b.url));
+    }
+    out.push(bBox);
+
+    // Routines: only when something is off
+    const r = data.routinen;
+    if (r && r.heute === today && r.probleme.length) {
+      out.push(el('h2', '', 'Routinen mit Abweichung'));
+      const rBox = el('div', 'box');
+      r.probleme.forEach((p) => {
+        const d = el('div', 'todo');
+        d.append(el('div', 'name', p.name), el('div', 'sub', p.text));
+        rBox.append(d);
+      });
+      rBox.append(el('p', 'hint', 'Stand ' + standText(r.stand)));
+      out.push(rBox);
+    }
+    box.replaceChildren(...out);
   }
 
   // ---------- settings panel ----------
@@ -865,6 +990,8 @@
     fetchStatus();
   }
 
+  $('tab-messages').addEventListener('click', () => setView('messages'));
+  $('tab-today').addEventListener('click', () => setView('today'));
   $('apps').addEventListener('click', () => setApps($('apps-menu').hidden));
   document.addEventListener('click', (e) => {
     if (!$('apps-menu').hidden && !$('apps-menu').contains(e.target) && !$('apps').contains(e.target)) setApps(false);
@@ -889,7 +1016,7 @@
   $('backup-paste').addEventListener('click', pasteBackup);
   $('backup-apply').addEventListener('click', useBackup);
   $('opt-highlight').addEventListener('click', () => changeSettings({ highlight: !settings.highlight }));
-  $('opt-claude').addEventListener('click', () => changeSettings({ claudeApp: !claudeAppOn() }).then(renderShortcuts));
+  $('opt-claude').addEventListener('click', () => changeSettings({ claudeApp: !claudeAppOn() }).then(() => { renderShortcuts(); if (view === 'today') renderToday(); }));
 
   // "Verlauf leeren" asks once more on the button itself.
   let clearArmed = null;
@@ -908,8 +1035,8 @@
   });
 
   setInterval(refreshTimes, 30000);
-  const wake = () => { render(); fetchStatus(); syncRead(); if (registration) registration.update().catch(() => {}); };
-  setInterval(() => { if (!document.hidden) fetchStatus(); }, 5 * 60000);
+  const wake = () => { render(); fetchStatus(); syncRead(); if (view === 'today') { renderToday(); fetchToday(); } if (registration) registration.update().catch(() => {}); };
+  setInterval(() => { if (!document.hidden) { fetchStatus(); if (view === 'today') fetchToday(); } }, 5 * 60000);
   // Every 20 seconds while visible; in the background every two minutes, for the number on the icon.
   let syncTick = 0;
   setInterval(() => { syncTick += 1; if (!document.hidden || syncTick % 6 === 0) syncRead(); }, 20000);
