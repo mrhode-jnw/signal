@@ -176,9 +176,12 @@
         }
       });
       setStatusNote(`Kennzahlen: aktuell (geprüft ${at}).`);
+      const access = state.sync && state.sync.token && /^[\w.-]+\/[\w.-]+$/.test(state.sync.repo || '') ? { repo: state.sync.repo, token: state.sync.token } : null;
+      await kvSet('sync', access);
       renderStatus();
       // Messages whose push did not arrive; a problem there is not a problem of the figures.
       try { if (await importInbox(state.inbox)) render(); } catch {}
+      syncRead();
     } catch (err) {
       setStatusNote('Kennzahlen: Abruf fehlgeschlagen (' + (err && err.message ? err.message : 'unbekannter Fehler') + ').');
     }
@@ -191,6 +194,104 @@
     const changed = all.filter((m) => !m.read && (!wanted || wanted.has(m.id)));
     if (!changed.length) return;
     await withStore('messages', 'readwrite', (s) => { changed.forEach((m) => s.put({ ...m, read: true })); }).catch(() => {});
+  }
+
+  // ---------- read marks shared between the devices ----------
+  // Each device writes the ids of the messages the person marked as read on it into its own
+  // file in a private repository and reads the files of the others. Only ids travel, no
+  // texts. Only marks the person set count: a history restored on a new installation is
+  // read by default and must not mark anything on another device.
+
+  const SYNC_MAX = 600;
+
+  function setSyncNote(text) { const n = $('sync-note'); if (n) n.textContent = text; }
+
+  // For what the person does: mark as read here, then tell the other devices.
+  async function markReadByPerson(ids) {
+    const unread = (await readMessages()).filter((m) => !m.read).map((m) => m.id);
+    const now = ids ? unread.filter((id) => ids.includes(id)) : unread;
+    await markRead(now);
+    if (now.length) {
+      const own = (await kvGet('syncOwn')) || { ids: [], dirty: false, sha: '' };
+      await kvSet('syncOwn', { ...own, ids: [...new Set([...own.ids, ...now])].slice(-SYNC_MAX), dirty: true });
+      syncRead();
+    }
+  }
+
+  let syncRunning = false;
+  let syncAgain = false;
+  async function syncRead() {
+    if (syncRunning) { syncAgain = true; return; }
+    syncRunning = true;
+    try {
+      do { syncAgain = false; await syncOnce(); } while (syncAgain);
+    } catch (err) {
+      setSyncNote('Gelesen-Abgleich: gerade nicht möglich (' + (err && err.message ? err.message : 'unbekannter Fehler') + ').');
+    } finally {
+      syncRunning = false;
+    }
+  }
+
+  async function syncOnce() {
+    const access = await kvGet('sync');
+    if (!access) { setSyncNote('Gelesen-Abgleich zwischen Geräten: noch nicht eingerichtet.'); return; }
+    const base = `https://api.github.com/repos/${access.repo}/contents/read`;
+    const call = async (path, options = {}) => {
+      const res = await fetch(base + path, { cache: 'no-store', ...options,
+        headers: { Authorization: 'Bearer ' + access.token, Accept: options.raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json' } });
+      if (res.status === 401) throw new Error('Zugang abgelaufen, SYNC_TOKEN erneuern');
+      return res;
+    };
+    let device = await kvGet('syncDevice');
+    if (!device) { device = crypto.randomUUID(); await kvSet('syncDevice', device); }
+    const mine = device + '.json';
+
+    // Own marks first, so they get out even when the app is left right after the tap.
+    const upload = async () => {
+      const own = await kvGet('syncOwn');
+      if (!own || !own.dirty) return true;
+      const res = await call('/' + mine, { method: 'PUT', keepalive: true,
+        body: JSON.stringify({ message: 'read', content: btoa(JSON.stringify({ v: 1, ids: own.ids })), ...(own.sha ? { sha: own.sha } : {}) }) });
+      if (res.status === 409 || res.status === 422) return false; // the file changed or its version is unknown here
+      if (!res.ok) throw new Error('Schreiben: ' + res.status);
+      const sha = ((await res.json()).content || {}).sha || '';
+      const later = (await kvGet('syncOwn')) || own; // marks set while this was on its way
+      await kvSet('syncOwn', { ...later, sha, dirty: later.ids.length !== own.ids.length || later.ids.at(-1) !== own.ids.at(-1) });
+      return true;
+    };
+    const sent = await upload();
+
+    const res = await call('');
+    if (!res.ok && res.status !== 404) throw new Error('Lesen: ' + res.status);
+    const files = res.ok ? await res.json() : []; // 404: nothing written yet
+    if (!sent) {
+      const f = files.find((x) => x.name === mine);
+      await kvSet('syncOwn', { ...(await kvGet('syncOwn')), sha: f ? f.sha : '' });
+      await upload();
+    }
+    const known = (await kvGet('syncOthers')) || {};
+    const others = {};
+    for (const f of files) {
+      if (f.name === mine || !/\.json$/.test(f.name)) continue;
+      if (known[f.name] && known[f.name].sha === f.sha) { others[f.name] = known[f.name]; continue; }
+      const r = await call('/' + f.name, { raw: true });
+      if (!r.ok) { if (known[f.name]) others[f.name] = known[f.name]; continue; }
+      let ids = [];
+      try { ids = (await r.json()).ids.filter((x) => typeof x === 'string'); } catch {}
+      others[f.name] = { sha: f.sha, ids };
+    }
+    await kvSet('syncOthers', others);
+    if (await applyOthers()) render();
+    setSyncNote('Gelesen-Abgleich: aktiv (geprüft ' + clock(Date.now()) + ').');
+  }
+
+  // Also used when a message arrives here later than the mark from another device.
+  async function applyOthers() {
+    const ids = new Set(Object.values((await kvGet('syncOthers')) || {}).flatMap((o) => o.ids || []));
+    if (!ids.size) return false;
+    const hit = (await readMessages()).filter((m) => !m.read && ids.has(m.id)).map((m) => m.id);
+    if (hit.length) await markRead(hit);
+    return hit.length > 0;
   }
 
   // ---------- small helpers ----------
@@ -354,11 +455,11 @@
     if (url) {
       const open = el('a', 'open', 'Öffnen');
       applyLink(open, url);
-      open.addEventListener('click', () => { markRead([m.id]).then(render); });
+      open.addEventListener('click', () => { markReadByPerson([m.id]).then(render); });
       acts.append(open, el('span', 'host', hostOf(url)));
     }
     const done = el('button', 'done', 'Gelesen');
-    done.addEventListener('click', () => { markRead([m.id]).then(render); });
+    done.addEventListener('click', () => { markReadByPerson([m.id]).then(render); });
     acts.append(done);
     text.append(acts);
     card.append(avatar(m.source || ''), text);
@@ -372,7 +473,7 @@
     const row = el(url ? 'a' : 'div', 'row');
     if (url) {
       applyLink(row, url);
-      if (!m.read) row.addEventListener('click', () => { markRead([m.id]).then(render); });
+      if (!m.read) row.addEventListener('click', () => { markReadByPerson([m.id]).then(render); });
     }
     const text = textBlock(m, !m.read);
     if (url) text.append(el('div', 'link', hostOf(url) + ' ↗'));
@@ -747,7 +848,7 @@
         registration = await navigator.serviceWorker.register('sw.js');
         await navigator.serviceWorker.ready;
         navigator.serviceWorker.addEventListener('message', (e) => {
-          if (e.data?.type === 'push') render();
+          if (e.data?.type === 'push') applyOthers().then(render);
         });
         // A newer version took over while the app was open: load it.
         let reloaded = false;
@@ -778,7 +879,7 @@
     if ($('panel').hidden || $('panel').contains(e.target) || $('gear').contains(e.target)) return;
     if ($('dot').classList.contains('ok')) { panelTouched = true; setPanel(false); }
   });
-  $('mark-all').addEventListener('click', () => { markRead().then(render); });
+  $('mark-all').addEventListener('click', () => { markReadByPerson().then(render); });
   $('enable').addEventListener('click', enable);
   $('disable').addEventListener('click', disable);
   $('copy').addEventListener('click', copyCode);
@@ -807,8 +908,11 @@
   });
 
   setInterval(refreshTimes, 30000);
-  const wake = () => { render(); fetchStatus(); if (registration) registration.update().catch(() => {}); };
+  const wake = () => { render(); fetchStatus(); syncRead(); if (registration) registration.update().catch(() => {}); };
   setInterval(() => { if (!document.hidden) fetchStatus(); }, 5 * 60000);
+  // Every 20 seconds while visible; in the background every two minutes, for the number on the icon.
+  let syncTick = 0;
+  setInterval(() => { syncTick += 1; if (!document.hidden || syncTick % 6 === 0) syncRead(); }, 20000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
   window.addEventListener('focus', wake);
 
